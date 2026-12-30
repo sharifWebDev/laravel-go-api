@@ -13,13 +13,12 @@ permissions, users CRUD, API docs — built with **[Laravel for Go](https://lara
 ## Quick start
 
 ```bash
-cp .env.example .env              # set DATABASE_URL
-createdb role_auth
+cp -n .env.example .env           # edit DATABASE_URL for your PostgreSQL user
 go run . key:generate             # writes APP_KEY into .env
 go run . migrate                  # schema
 go run . db:seed                  # permissions, ROLE_ADMIN, ROLE_USER, admin account
 go run . serve                    # http://127.0.0.1:8000
-go test ./tests/...               # each test runs in its own rolled-back database
+DOCS_ENABLED=false go test ./...  # integration tests need PostgreSQL + CREATEDB permission
 ```
 
 * Swagger UI: `http://localhost:8000/api/docs` (set `DOCS_ENABLED=true`; **off by default**)
@@ -110,3 +109,125 @@ Adding a message = add a constant to `enums.Message`; nothing else changes.
 * Production checklist: `APP_ENV=production`, strong `SEED_ADMIN_PASSWORD`, `CACHE_STORE=redis`, HTTPS only,
   leave `DOCS_ENABLED` unset.
 * The envelope matches the Laravel-for-Rust v2 version: `{status_code, message, data.result}`.
+
+
+
+## Ubuntu-তে Go ইনস্টল ও প্রজেক্ট চালানো
+
+আপনার terminal-এ `go: command not found` এলে ওই shell-এ Go ইনস্টল নেই, অথবা Go-এর binary `PATH`-এ নেই। এই project-এর `go.mod`-এ Go **1.27 বা নতুন** লাগবে; Ubuntu 22.04-এর `apt install golang-go` সাধারণত এর চেয়ে পুরোনো version দেয়।
+
+### ১. Go ইনস্টল করুন
+
+Ubuntu-তে Snap থাকলে:
+
+```bash
+sudo snap install go --classic
+```
+
+তারপর terminal বন্ধ করে নতুন terminal খুলুন। যদি Go আগে থেকেই ইনস্টল থাকে, নতুন terminal-এও `go` না পেলে Snap-এর path যোগ করে shell reload করুন:
+
+```bash
+echo 'export PATH="/snap/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+ইনস্টল যাচাই করুন:
+
+```bash
+command -v go
+go version
+```
+
+version অবশ্যই `go1.27.0` বা তার বেশি হতে হবে। Snap ব্যবহার করতে না চাইলে [go.dev/dl](https://go.dev/dl/) থেকে Linux-এর Go 1.27+ ইনস্টল করে Go-এর `bin` directory `PATH`-এ যোগ করুন। আগে থেকে থাকা `/usr/local/go` মুছে ফেলার দরকার নেই।
+
+### ২. PostgreSQL চালু ও database তৈরি করুন
+
+PostgreSQL ইনস্টল/চালু না থাকলে:
+
+```bash
+sudo apt update
+sudo apt install postgresql
+sudo systemctl enable --now postgresql
+```
+
+Database ও application user তৈরি করুন (আগে থেকে তৈরি থাকলে এই ধাপ বাদ দিন):
+
+```bash
+sudo -u postgres psql
+```
+
+`psql` prompt-এ চালান:
+
+```sql
+CREATE ROLE role_auth_user WITH LOGIN PASSWORD 'replace-with-a-strong-password';
+CREATE DATABASE role_auth OWNER role_auth_user;
+\q
+```
+
+Integration test-ও চালাতে হলে test database তৈরি করার অনুমতি দিন; local development-এর বাইরে এই permission দেবেন না:
+
+```bash
+sudo -u postgres psql -c "ALTER ROLE role_auth_user CREATEDB;"
+```
+
+### ৩. Project config সেট করুন
+
+Project directory-তে যান। `cp -n` আগে থাকা `.env` overwrite করবে না:
+
+```bash
+cd /var/www/new-app-v/role-auth-go
+cp -n .env.example .env
+nano .env
+```
+
+`.env`-এ `DATABASE_URL` আপনার PostgreSQL username, password ও database অনুযায়ী সেট করুন:
+
+```dotenv
+DATABASE_URL=postgres://role_auth_user:replace-with-a-strong-password@127.0.0.1:5432/role_auth?sslmode=disable
+```
+
+নিজের password বসান; password-এ URL-এর বিশেষ character থাকলে percent-encode করুন। `.env`-এ `APP_KEY` খালি থাকলে নিচের key-generation command সেটি তৈরি করবে।
+
+### ৪. Dependencies, migration ও seed
+
+প্রতিটি কমান্ড project root directory-তে চালান:
+
+```bash
+go version
+go mod download
+go run . key:generate
+go run . migrate
+go run . db:seed
+```
+
+`go run main.go` বা শুধু `go run` নয়—এই project-এর জন্য `go run .` ব্যবহার করুন। `.` পুরো Go module build ও run করে।
+
+### ৫. Server চালান ও যাচাই করুন
+
+```bash
+go run . serve
+```
+
+Browser-এ [http://127.0.0.1:8000/up](http://127.0.0.1:8000/up) খুলুন। API base path `/api/v1`; `.env`-এ `DOCS_ENABLED=true` থাকলে Swagger UI হবে [http://127.0.0.1:8000/api/docs](http://127.0.0.1:8000/api/docs)।
+
+যদি `address already in use` দেখায়, port 8000 অন্য process ব্যবহার করছে। অন্য port দিয়ে চালান:
+
+```bash
+go run . serve --port 18080
+```
+
+তখন health check হবে [http://127.0.0.1:18080/up](http://127.0.0.1:18080/up)। `Ctrl+C` দিয়ে server বন্ধ করুন।
+
+### সাধারণ সমস্যার সমাধান
+
+* **`go: command not found`:** Snap install সম্পন্ন হয়েছে কিনা দেখুন, নতুন terminal খুলুন, `command -v go` চালান। দরকার হলে উপরের `/snap/bin` PATH ধাপটি অনুসরণ করুন।
+* **`go.mod requires go >= 1.27` / version পুরোনো:** Go 1.27+ ইনস্টল করে `go version` দিয়ে যাচাই করুন।
+* **Database connection/authentication error:** PostgreSQL চালু আছে কিনা, `.env`-এর `DATABASE_URL`-এ database/user/password ঠিক কিনা যাচাই করুন।
+* **`DB_CONNECTION ... isn't a connection`:** `.env` থেকে `DB_CONNECTION` লাইনটি সরান; `DATABASE_URL`-ই default connection নির্ধারণ করে।
+* **Feature test-এ docs endpoint 200 আসে:** `.env`-এ docs চালু থাকতে পারে; test command-এ `DOCS_ENABLED=false` ব্যবহার করুন।
+
+সব package ও integration test চালাতে PostgreSQL user-এর test database তৈরি করার অনুমতিসহ:
+
+```bash
+DOCS_ENABLED=false go test ./...
+```
